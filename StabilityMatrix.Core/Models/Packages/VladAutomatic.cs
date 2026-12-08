@@ -316,7 +316,7 @@ public class VladAutomatic(
         if (options.PythonOptions.PythonVersion is { Minor: < 12 })
         {
             venvRunner.UpdateEnvironmentVariables(env =>
-                env.SetItem("SETUPTOOLS_USE_DISTUTILS", "setuptools")
+                env.SetPackageDefault(SettingsManager, "SETUPTOOLS_USE_DISTUTILS", "setuptools")
             );
         }
 
@@ -380,7 +380,7 @@ public class VladAutomatic(
         if (PyVersion.Parse(installedPackage.PythonVersion) is { Minor: < 12 })
         {
             VenvRunner.UpdateEnvironmentVariables(env =>
-                env.SetItem("SETUPTOOLS_USE_DISTUTILS", "setuptools")
+                env.SetPackageDefault(SettingsManager, "SETUPTOOLS_USE_DISTUTILS", "setuptools")
             );
         }
 
@@ -495,14 +495,15 @@ public class VladAutomatic(
                 );
 
                 return jsonManifest?.Select(entry => new PackageExtension
-                    {
-                        Title = entry.Name,
-                        Author = entry.Long?.Split('/').FirstOrDefault() ?? "Unknown",
-                        Reference = entry.Url,
-                        Files = [entry.Url],
-                        Description = entry.Description,
-                        InstallType = "git-clone",
-                    }) ?? Enumerable.Empty<PackageExtension>();
+                {
+                    Title = entry.Name,
+                    Author = entry.Long?.Split('/').FirstOrDefault() ?? "Unknown",
+                    Reference = entry.Url,
+                    Files = [entry.Url],
+                    Description = entry.Description,
+                    InstallType = "git-clone",
+                })
+                    ?? Enumerable.Empty<PackageExtension>();
             }
             catch (Exception e)
             {

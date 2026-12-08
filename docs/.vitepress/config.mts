@@ -1,4 +1,16 @@
+import { readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
+
+// Release-notes nav derives from the files in docs/release-notes/ so adding a
+// page is enough — no second place to update (newest first).
+const releaseNotes = readdirSync(
+  join(dirname(fileURLToPath(import.meta.url)), '..', 'release-notes')
+)
+  .filter((f) => /^\d+\.\d+\.\d+\.md$/.test(f))
+  .map((f) => f.replace(/\.md$/, ''))
+  .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
 
 export default defineConfig({
   title: 'Stability Matrix Docs',
@@ -86,7 +98,7 @@ export default defineConfig({
       { text: 'Advanced', link: '/stability-matrix/advanced/overview' },
       { text: 'Tips and Tricks', link: '/stability-matrix/tips/overview' },
       { text: 'Troubleshooting', link: '/stability-matrix/troubleshooting/common-issues' },
-      { text: 'Release Notes', link: '/stability-matrix/release-notes/2.16.2' }
+      { text: 'Release Notes', link: `/stability-matrix/release-notes/${releaseNotes[0]}` }
     ],
 
     sidebar: {
@@ -107,7 +119,9 @@ export default defineConfig({
           items: [
             { text: 'Overview', link: '/stability-matrix/package-manager/overview' },
             { text: 'Supported Packages', link: '/stability-matrix/package-manager/supported-packages' },
-            { text: 'Installing Packages', link: '/stability-matrix/package-manager/installing-packages' }
+            { text: 'Installing Packages', link: '/stability-matrix/package-manager/installing-packages' },
+            { text: 'Managing Packages', link: '/stability-matrix/package-manager/managing-packages' },
+            { text: 'Launch Arguments', link: '/stability-matrix/package-manager/launch-arguments' }
           ]
         }
       ],
@@ -115,7 +129,16 @@ export default defineConfig({
         {
           text: 'Inference',
           items: [
-            { text: 'Overview', link: '/stability-matrix/inference/overview' }
+            { text: 'Overview', link: '/stability-matrix/inference/overview' },
+            { text: 'Text to Image', link: '/stability-matrix/inference/text-to-image' }
+          ]
+        }
+      ],
+      '/stability-matrix/checkpoint-manager/': [
+        {
+          text: 'Checkpoint Manager',
+          items: [
+            { text: 'Overview', link: '/stability-matrix/checkpoint-manager/overview' }
           ]
         }
       ],
@@ -124,6 +147,7 @@ export default defineConfig({
           text: 'Advanced',
           items: [
             { text: 'Overview', link: '/stability-matrix/advanced/overview' },
+            { text: 'Shared Folders', link: '/stability-matrix/advanced/shared-folders' },
             { text: 'Hardware Support', link: '/stability-matrix/advanced/hardware-support' },
             { text: 'ComfyUI Integration', link: '/stability-matrix/advanced/comfyui-integration' },
             { text: 'Environment Variables', link: '/stability-matrix/advanced/environment-variables' }
@@ -150,9 +174,10 @@ export default defineConfig({
       '/stability-matrix/release-notes/': [
         {
           text: 'Release Notes',
-          items: [
-            { text: 'v2.16.2', link: '/stability-matrix/release-notes/2.16.2' }
-          ]
+          items: releaseNotes.map((v) => ({
+            text: `v${v}`,
+            link: `/stability-matrix/release-notes/${v}`
+          }))
         }
       ]
     },

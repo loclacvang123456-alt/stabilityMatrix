@@ -159,10 +159,12 @@ public partial class PackageCardViewModel(
             var basePackage = packageFactory[value.PackageName!];
             CardImageSource = basePackage?.PreviewImageUri ?? Assets.NoImage;
             InstalledVersion = value.Version?.DisplayVersion ?? "Unknown";
-            CanUseConfigMethod =
-                basePackage?.AvailableSharedFolderMethods.Contains(SharedFolderMethod.Configuration) ?? false;
-            CanUseSymlinkMethod =
-                basePackage?.AvailableSharedFolderMethods.Contains(SharedFolderMethod.Symlink) ?? false;
+            CanUseConfigMethod = basePackage?.AvailableSharedFolderMethods.Contains(
+                SharedFolderMethod.Configuration
+            ) ?? false;
+            CanUseSymlinkMethod = basePackage?.AvailableSharedFolderMethods.Contains(
+                SharedFolderMethod.Symlink
+            ) ?? false;
             UseSharedOutput = Package?.UseSharedOutputFolder ?? false;
             CanUseSharedOutput = basePackage?.SharedOutputFolders != null;
             CanUseExtensions = basePackage?.SupportsExtensions ?? false;
@@ -741,7 +743,7 @@ public partial class PackageCardViewModel(
         if (Package is not { FullPath: not null })
             return;
 
-        var vm = vmFactory.Get<PythonPackagesViewModel>(vm =>
+        using var vm = vmFactory.Get<PythonPackagesViewModel>(vm =>
         {
             vm.VenvPath = new DirectoryPath(Package.FullPath, "venv");
             vm.PythonVersion = PyVersion.Parse(Package.PythonVersion);
@@ -1143,8 +1145,7 @@ public partial class PackageCardViewModel(
         }
         else
         {
-            var basePackage = packageFactory[Package!.PackageName!];
-            basePackage!.RemoveModelFolderLinks(Package.FullPath!, SharedFolderMethod.Symlink);
+            RemoveModelFolderLinks(SharedFolderMethod.Symlink);
         }
     }
 
@@ -1166,9 +1167,29 @@ public partial class PackageCardViewModel(
         }
         else
         {
-            var basePackage = packageFactory[Package!.PackageName!];
-            basePackage!.RemoveModelFolderLinks(Package.FullPath!, SharedFolderMethod.Configuration);
+            RemoveModelFolderLinks(SharedFolderMethod.Configuration);
         }
+    }
+
+    private void RemoveModelFolderLinks(SharedFolderMethod sharedFolderMethod)
+    {
+        var basePackage = packageFactory[Package!.PackageName!];
+        basePackage!
+            .RemoveModelFolderLinks(Package.FullPath!, sharedFolderMethod)
+            .SafeFireAndForget(ex =>
+            {
+                logger.LogError(
+                    ex,
+                    "Failed to remove {Method} model folder links for {Package}",
+                    sharedFolderMethod,
+                    Package.DisplayName
+                );
+                notificationService.Show(
+                    "Failed to remove shared model links",
+                    ex.Message,
+                    NotificationType.Error
+                );
+            });
     }
 
     partial void OnIsSharedModelDisabledChanged(bool value)

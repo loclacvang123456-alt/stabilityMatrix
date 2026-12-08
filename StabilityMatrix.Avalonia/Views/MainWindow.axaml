@@ -34,9 +34,21 @@
         </DrawingImage>
     </controls:AppWindowBase.Resources>
 
+    <!--
+        The quick-hide KeyBinding is managed in code-behind (UpdateQuickHideKeyBinding)
+        because its gesture is user-configurable and KeyBindings can't bind to the
+        DataContext.
+    -->
     <controls:AppWindowBase.KeyBindings>
         <KeyBinding Command="{Binding OpenDocumentationCommand}" Gesture="F1" />
     </controls:AppWindowBase.KeyBindings>
+
+    <controls:AppWindowBase.Styles>
+        <!--  FluentAvalonia's template gives this icon-only button no accessible name  -->
+        <Style Selector="ui|NavigationView /template/ Button#TogglePaneButton">
+            <Setter Property="AutomationProperties.Name" Value="Toggle Navigation" />
+        </Style>
+    </controls:AppWindowBase.Styles>
 
     <Grid RowDefinitions="Auto,Auto,Auto,*">
         <Grid

@@ -60,7 +60,7 @@ public class AiToolkit(
     public override PackageType PackageType => PackageType.SdTraining;
     public override bool OfferInOneClickInstaller => false;
     public override bool ShouldIgnoreReleases => true;
-    public override PyVersion RecommendedPythonVersion => Python.PyInstallationManager.Python_3_11_13;
+    public override PyVersion RecommendedPythonVersion => Python.PyInstallationManager.Python_3_12_10;
 
     public override IEnumerable<PackagePrerequisite> Prerequisites =>
         base.Prerequisites.Concat([PackagePrerequisite.Node]);
@@ -80,20 +80,21 @@ public class AiToolkit(
                 pythonVersion: options.PythonOptions.PythonVersion
             )
             .ConfigureAwait(false);
-        venvRunner.UpdateEnvironmentVariables(GetEnvVars);
+        venvRunner.UpdateEnvironmentVariables(env => GetEnvVars(env, venvRunner.Version));
 
-        var isLegacyNvidia =
-            SettingsManager.Settings.PreferredGpu?.IsLegacyNvidiaGpu() ?? HardwareHelper.HasLegacyNvidiaGpu();
+        var isLegacyNvidia = SettingsManager.Settings.PreferredGpu?.IsLegacyNvidiaGpu()
+            ?? HardwareHelper.HasLegacyNvidiaGpu();
 
         var config = new PipInstallConfig
         {
             RequirementsFilePaths = ["requirements.txt"],
-            // Upstream (ostris/ai-toolkit README) installs torch 2.9.1 / cu128.
-            TorchVersion = "==2.9.1",
-            TorchvisionVersion = "==0.24.1",
-            TorchaudioVersion = "==2.9.1",
-            // cu128 by default; keep cu126 for legacy NVIDIA GPUs without cu128 support.
-            CudaIndex = isLegacyNvidia ? "cu126" : "cu128",
+            // Upstream (ostris/ai-toolkit README) installs torch 2.13.0 / cu130.
+            TorchVersion = "==2.13.0",
+            TorchvisionVersion = "==0.28.0",
+            TorchaudioVersion = "==2.11.0",
+            // cu130 by default (requires NVIDIA driver 580+); keep cu126 for legacy NVIDIA GPUs.
+            // torch 2.13.0 publishes wheels on both indexes.
+            CudaIndex = isLegacyNvidia ? "cu126" : "cu130",
             ExtraPipArgs = [Compat.IsWindows ? "triton-windows" : "triton"],
             // ai-toolkit doesn't pin numpy, so it floats to 2.x and breaks the scipy/diffusers
             // C-extensions (built for numpy 1.x): "numpy.dtype size changed... binary incompatibility".
@@ -116,7 +117,7 @@ public class AiToolkit(
         progress?.Report(new ProgressReport(-1f, "Installing AI Toolkit UI...", isIndeterminate: true));
 
         var uiDirectory = new DirectoryPath(installLocation, "ui");
-        var envVars = GetEnvVars(venvRunner.EnvironmentVariables);
+        var envVars = GetEnvVars(venvRunner.EnvironmentVariables, venvRunner.Version);
         await PrerequisiteHelper
             .RunNpm("install", uiDirectory, progress?.AsProcessOutputHandler(), envVars)
             .ConfigureAwait(false);
@@ -138,10 +139,15 @@ public class AiToolkit(
     {
         await SetupVenv(installLocation, pythonVersion: PyVersion.Parse(installedPackage.PythonVersion))
             .ConfigureAwait(false);
-        VenvRunner.UpdateEnvironmentVariables(GetEnvVars);
+        VenvRunner.UpdateEnvironmentVariables(env => GetEnvVars(env, VenvRunner.Version));
+
+        if (await WarnIfNvidiaDriverBelowCu130MinimumAsync(VenvRunner, onConsoleOutput).ConfigureAwait(false))
+        {
+            return;
+        }
 
         var uiDirectory = new DirectoryPath(installLocation, "ui");
-        var envVars = GetEnvVars(VenvRunner.EnvironmentVariables);
+        var envVars = GetEnvVars(VenvRunner.EnvironmentVariables, VenvRunner.Version);
         npmProcess = PrerequisiteHelper.RunNpmDetached(
             "run start",
             uiDirectory,
@@ -193,10 +199,25 @@ public class AiToolkit(
         npmProcess = null;
     }
 
-    private ImmutableDictionary<string, string> GetEnvVars(ImmutableDictionary<string, string> env)
+    private ImmutableDictionary<string, string> GetEnvVars(
+        ImmutableDictionary<string, string> env,
+        PyVersion pythonVersion
+    )
     {
-        // set SETUPTOOLS_USE_DISTUTILS=setuptools to avoid job errors
-        env = env.SetItem("SETUPTOOLS_USE_DISTUTILS", "setuptools");
+        // Keep distutils importable for setuptools-based builds and training jobs. Must be
+        // "local" (setuptools' bundled copy): any other value falls back to stdlib distutils,
+        // which no longer exists on Python 3.12+ and breaks source builds (e.g. the pinned
+        // diffusers git commit in ai-toolkit's requirements).
+        // An older pre-2.16.3 pre-existing install may still run 3.11, where stdlib distutils
+        // is present and "local" re-arms the _distutils_hack shim, which crashes
+        // when pip loads before setuptools (pypa/setuptools#3621). See StabilityMatrix #1725.
+        // Use "stdlib" on Python < 3.12 and "local" on 3.12+, based on the venv's real version.
+        var useLocalDistutils = pythonVersion >= new PyVersion(3, 12, 0);
+        env = env.SetPackageDefault(
+            SettingsManager,
+            "SETUPTOOLS_USE_DISTUTILS",
+            useLocalDistutils ? "local" : "stdlib"
+        );
 
         var pathBuilder = new EnvPathBuilder();
 

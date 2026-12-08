@@ -1,4 +1,4 @@
-﻿using System.Collections.Immutable;
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Injectio.Attributes;
@@ -18,6 +18,7 @@ using StabilityMatrix.Core.Processes;
 using StabilityMatrix.Core.Python;
 using StabilityMatrix.Core.Services;
 using StabilityMatrix.Core.Services.Rocm;
+using SageWheelService = StabilityMatrix.Core.Services.PipWheelService;
 
 namespace StabilityMatrix.Core.Models.Packages;
 
@@ -44,9 +45,10 @@ public class ComfyUI(
 
     public override string Name => "ComfyUI";
     public override string DisplayName { get; set; } = "ComfyUI";
-    public override string Author => "comfyanonymous";
+    public override string Author => "Comfy-Org";
+    public override IReadOnlyList<string> FormerGithubUrls => ["https://github.com/comfyanonymous/ComfyUI"];
     public override string LicenseType => "GPL-3.0";
-    public override string LicenseUrl => "https://github.com/comfyanonymous/ComfyUI/blob/master/LICENSE";
+    public override string LicenseUrl => "https://github.com/Comfy-Org/ComfyUI/blob/master/LICENSE";
     public override string Blurb => "A powerful and modular stable diffusion GUI and backend";
     public override string LaunchCommand => "main.py";
 
@@ -148,6 +150,11 @@ public class ComfyUI(
                     TargetRelativePaths = ["models/hypernetworks"],
                     ConfigDocumentPaths = ["hypernetworks"],
                 },
+                new SharedFolderLayoutRule
+                {
+                    SourceTypes = [SharedFolderType.LatentUpscaleModels],
+                    ConfigDocumentPaths = ["latent_upscale_models"],
+                },
                 new SharedFolderLayoutRule // IP-Adapter Base, SD1.5, SDXL
                 {
                     SourceTypes =
@@ -220,11 +227,75 @@ public class ComfyUI(
                     TargetRelativePaths = ["models/background_removal"],
                     ConfigDocumentPaths = ["background_removal"],
                 },
+                new SharedFolderLayoutRule
+                {
+                    SourceTypes = [SharedFolderType.FrameInterpolation],
+                    ConfigDocumentPaths = ["frame_interpolation"],
+                },
+                new SharedFolderLayoutRule
+                {
+                    SourceTypes = [SharedFolderType.GeometryEstimation],
+                    ConfigDocumentPaths = ["geometry_estimation"],
+                },
             ],
         };
 
     public override Dictionary<SharedOutputType, IReadOnlyList<string>>? SharedOutputFolders =>
         new() { [SharedOutputType.Text2Img] = ["output"] };
+
+    public override async Task SetupModelFolders(
+        DirectoryPath installDirectory,
+        SharedFolderMethod sharedFolderMethod
+    )
+    {
+        if (sharedFolderMethod is SharedFolderMethod.Configuration)
+        {
+            SharedFolderType[] folderTypes =
+            [
+                SharedFolderType.LatentUpscaleModels,
+                SharedFolderType.FrameInterpolation,
+                SharedFolderType.GeometryEstimation,
+            ];
+            foreach (var folderType in folderTypes)
+            {
+                new DirectoryPath(settingsManager.ModelsDirectory, folderType.GetStringValue()).Create();
+            }
+        }
+
+        await base.SetupModelFolders(installDirectory, sharedFolderMethod).ConfigureAwait(false);
+
+        if (sharedFolderMethod is SharedFolderMethod.None)
+            return;
+
+        // Link the shared workflow library into ComfyUI's own workflow browser
+        var linkDir = GetSharedWorkflowsLinkDir(installDirectory);
+        linkDir.Parent?.Create();
+
+        await Helper
+            .SharedFolders.CreateOrUpdateLink(settingsManager.WorkflowDirectory, linkDir)
+            .ConfigureAwait(false);
+    }
+
+    public override async Task RemoveModelFolderLinks(
+        DirectoryPath installDirectory,
+        SharedFolderMethod sharedFolderMethod
+    )
+    {
+        await base.RemoveModelFolderLinks(installDirectory, sharedFolderMethod).ConfigureAwait(false);
+
+        var linkDir = GetSharedWorkflowsLinkDir(installDirectory);
+        if (linkDir.IsSymbolicLink)
+        {
+            await linkDir.DeleteAsync(false).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// The "Stability Matrix" folder inside ComfyUI's default user workflows directory,
+    /// linked to the shared workflow library.
+    /// </summary>
+    private static DirectoryPath GetSharedWorkflowsLinkDir(DirectoryPath installDirectory) =>
+        installDirectory.JoinDir("user", "default", "workflows", "Stability Matrix");
 
     public override List<LaunchOptionDefinition> LaunchOptions =>
         [
@@ -294,12 +365,14 @@ public class ComfyUI(
                 InitialValue = DefaultToQuadCrossAttention()
                     ? "--use-quad-cross-attention" // For Legacy AMD GPUs.
                     : "--use-pytorch-cross-attention",
+                MaxSelectedOptions = 1,
                 Options =
                 [
                     "--use-split-cross-attention",
                     "--use-quad-cross-attention",
                     "--use-pytorch-cross-attention",
                     "--use-sage-attention",
+                    "--use-ck-attention",
                 ],
             },
             new()
@@ -479,17 +552,7 @@ public class ComfyUI(
         }
         else
         {
-            var config = new PipInstallConfig
-            {
-                RequirementsFilePaths = ["requirements.txt"],
-                ExtraPipArgs = ["numpy<2"],
-                TorchaudioVersion = " ", // Request torchaudio without a specific version
-                CudaIndex = isLegacyNvidia ? "cu126" : "cu130",
-                RocmIndex = "rocm7.2",
-                XpuIndex = "xpu",
-                UpgradePackages = true,
-                PostInstallPipArgs = ["typing-extensions>=4.15.0"],
-            };
+            var config = GetStandardInstallConfig(venvRunner.Version, isLegacyNvidia);
 
             await StandardPipInstallProcessAsync(
                     venvRunner,
@@ -503,56 +566,7 @@ public class ComfyUI(
                 .ConfigureAwait(false);
         }
 
-        if (!(Compat.IsWindows && torchIndex == TorchIndex.Rocm && HasWindowsRocmSupport()))
-        {
-            try
-            {
-                var sageVersion = await venvRunner.PipShow("sageattention").ConfigureAwait(false);
-                var torchVersion = await venvRunner.PipShow("torch").ConfigureAwait(false);
-
-                if (torchVersion is not null && sageVersion is not null)
-                {
-                    var version = torchVersion.Version;
-                    var plusPos = version.IndexOf('+');
-                    var index = plusPos >= 0 ? version[(plusPos + 1)..] : string.Empty;
-                    var versionWithoutIndex = plusPos >= 0 ? version[..plusPos] : version;
-
-                    if (
-                        !sageVersion.Version.Contains(index)
-                        || !sageVersion.Version.Contains(versionWithoutIndex)
-                    )
-                    {
-                        progress?.Report(
-                            new ProgressReport(-1f, "Updating SageAttention...", isIndeterminate: true)
-                        );
-
-                        var step = new InstallSageAttentionStep(
-                            downloadService,
-                            prerequisiteHelper,
-                            pyInstallationManager
-                        )
-                        {
-                            InstalledPackage = installedPackage,
-                            IsBlackwellGpu =
-                                SettingsManager.Settings.PreferredGpu?.IsBlackwellGpu()
-                                ?? HardwareHelper.HasBlackwellGpu(),
-                            WorkingDirectory = installLocation,
-                            EnvironmentVariables = GetEnvVars(
-                                venvRunner.EnvironmentVariables,
-                                installLocation,
-                                installedPackage
-                            ),
-                        };
-
-                        await step.ExecuteAsync(progress).ConfigureAwait(false);
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Logger.Error(e, "Failed to verify/update SageAttention after installation");
-            }
-        }
+        await UpdateSageAttentionAsync(venvRunner, torchIndex, progress).ConfigureAwait(false);
 
         // Install Comfy Manager (built-in to ComfyUI)
         try
@@ -580,6 +594,22 @@ public class ComfyUI(
         progress?.Report(new ProgressReport(1, "Install complete", isIndeterminate: false));
     }
 
+    internal PipInstallConfig GetStandardInstallConfig(PyVersion pythonVersion, bool isLegacyNvidia)
+    {
+        return new PipInstallConfig
+        {
+            RequirementsFilePaths = ["requirements.txt"],
+            // NumPy 1.x supports Python through 3.12; older torch builds need its ABI.
+            ExtraPipArgs = pythonVersion < new PyVersion(3, 13, 0) ? ["numpy<2"] : [],
+            TorchaudioVersion = " ", // Request torchaudio without a specific version
+            CudaIndex = isLegacyNvidia ? "cu126" : "cu130",
+            RocmIndex = "rocm7.2",
+            XpuIndex = "xpu",
+            UpgradePackages = true,
+            PostInstallPipArgs = ["typing-extensions>=4.15.0"],
+        };
+    }
+
     public override async Task RunPackage(
         string installLocation,
         InstalledPackage installedPackage,
@@ -604,56 +634,9 @@ public class ComfyUI(
         VenvRunner.UpdateEnvironmentVariables(env => env.Remove("UV_BUILD_CONSTRAINT"));
 
         // Check for old NVIDIA driver version with cu130 installations
-        var isNvidia = SettingsManager.Settings.PreferredGpu?.IsNvidia ?? HardwareHelper.HasNvidiaGpu();
-        var isLegacyNvidia =
-            SettingsManager.Settings.PreferredGpu?.IsLegacyNvidiaGpu() ?? HardwareHelper.HasLegacyNvidiaGpu();
-
-        if (isNvidia && !isLegacyNvidia)
+        if (await WarnIfNvidiaDriverBelowCu130MinimumAsync(VenvRunner, onConsoleOutput).ConfigureAwait(false))
         {
-            var driverVersion = HardwareHelper.GetNvidiaDriverVersion();
-            if (driverVersion is not null && driverVersion.Major < 580)
-            {
-                // Check if torch is installed with cu130 index
-                var torchInfo = await VenvRunner.PipShow("torch").ConfigureAwait(false);
-                if (torchInfo is not null)
-                {
-                    var version = torchInfo.Version;
-                    var plusPos = version.IndexOf('+');
-                    var torchIndex = plusPos >= 0 ? version[(plusPos + 1)..] : string.Empty;
-
-                    // Only warn if using cu130 (which requires driver 580+)
-                    if (torchIndex.Equals("cu130", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var warningMessage = $"""
-
-                            ============================================================
-                                            NVIDIA DRIVER WARNING
-                            ============================================================
-
-                            Your NVIDIA driver version ({driverVersion}) is older than
-                            the minimum required version (580.x) for CUDA 13.0 (cu130).
-
-                            This may cause ComfyUI to fail to start or experience issues.
-
-                            Recommended actions:
-                              1. Update your NVIDIA driver to version 580 or newer
-                              2. Or manually downgrade your torch version to use an
-                                 older torch index (e.g. cu128)
-
-                            ============================================================
-
-                            """;
-
-                        Logger.Warn(
-                            "NVIDIA driver version {DriverVersion} is below 580.x minimum for cu130 (torch index: {TorchIndex})",
-                            driverVersion,
-                            torchIndex
-                        );
-                        onConsoleOutput?.Invoke(ProcessOutput.FromStdErrLine(warningMessage));
-                        return;
-                    }
-                }
-            }
+            return;
         }
 
         var handledFirstConsoleOutput = false;
@@ -978,6 +961,10 @@ public class ComfyUI(
                             constraintsAbsPath
                         );
                         env = env.SetItem("UV_BUILD_CONSTRAINT", constraintsRelPath);
+                        // install.py scripts commonly shell out to plain pip themselves
+                        // (e.g. "pip install cupy-wheel"), which ignores UV_BUILD_CONSTRAINT -
+                        // PIP_CONSTRAINT applies the same setuptools pin to those installs
+                        env = env.SetItem("PIP_CONSTRAINT", constraintsRelPath);
 
                         // set env vars for Impact Pack for Face Detailer
                         env = env.SetItem("COMFYUI_PATH", installedPackage.FullPath!);
@@ -1009,6 +996,43 @@ public class ComfyUI(
         }
     }
 
+    internal async Task UpdateSageAttentionAsync(
+        IPyVenvRunner venvRunner,
+        TorchIndex torchIndex,
+        IProgress<ProgressReport>? progress = null
+    )
+    {
+        if (Compat.IsWindows && torchIndex == TorchIndex.Rocm && HasWindowsRocmSupport())
+            return;
+
+        try
+        {
+            var sageVersion = await venvRunner.PipShow("sageattention").ConfigureAwait(false);
+            var torchVersion = await venvRunner.PipShow("torch").ConfigureAwait(false);
+
+            if (torchVersion is not null && sageVersion is not null)
+            {
+                if (!SageWheelService.IsCompatibleSageAttention(sageVersion.Version, torchVersion.Version))
+                {
+                    progress?.Report(
+                        new ProgressReport(-1f, "Updating SageAttention...", isIndeterminate: true)
+                    );
+
+                    var gpuInfo = SettingsManager.Settings.PreferredGpu
+                        ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia);
+
+                    await PipWheelService
+                        .InstallSageAttentionAsync(venvRunner, gpuInfo, progress)
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e, "Failed to verify/update SageAttention after installation");
+        }
+    }
+
     private async Task InstallTritonAndSageAttention(InstalledPackage? installedPackage)
     {
         if (installedPackage?.FullPath is null)
@@ -1022,32 +1046,27 @@ public class ComfyUI(
         EventManager.Instance.OnPackageInstallProgressAdded(runner);
 
         await runner
-            .ExecuteSteps(
-                [
-                    new ActionPackageStep(
-                        async progress =>
-                        {
-                            await using var venvRunner = await SetupVenvPure(
-                                    installedPackage.FullPath,
-                                    pythonVersion: PyVersion.Parse(installedPackage.PythonVersion)
-                                )
-                                .ConfigureAwait(false);
+            .ExecuteSteps([
+                new ActionPackageStep(
+                    async progress =>
+                    {
+                        await using var venvRunner = await SetupVenvPure(
+                                installedPackage.FullPath,
+                                pythonVersion: PyVersion.Parse(installedPackage.PythonVersion)
+                            )
+                            .ConfigureAwait(false);
 
-                            var gpuInfo =
-                                SettingsManager.Settings.PreferredGpu
-                                ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia);
+                        var gpuInfo = SettingsManager.Settings.PreferredGpu
+                            ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia);
 
-                            await PipWheelService
-                                .InstallTritonAsync(venvRunner, progress)
-                                .ConfigureAwait(false);
-                            await PipWheelService
-                                .InstallSageAttentionAsync(venvRunner, gpuInfo, progress)
-                                .ConfigureAwait(false);
-                        },
-                        "Installing Triton and SageAttention"
-                    ),
-                ]
-            )
+                        await PipWheelService.InstallTritonAsync(venvRunner, progress).ConfigureAwait(false);
+                        await PipWheelService
+                            .InstallSageAttentionAsync(venvRunner, gpuInfo, progress)
+                            .ConfigureAwait(false);
+                    },
+                    "Installing Triton and SageAttention"
+                ),
+            ])
             .ConfigureAwait(false);
 
         if (runner.Failed)
@@ -1132,22 +1151,20 @@ public class ComfyUI(
         }
 
         await runner
-            .ExecuteSteps(
-                [
-                    new InstallWindowsRocmPackageCommandStep(
-                        downloadService,
-                        pyInstallationManager,
-                        prerequisiteHelper,
-                        rocmPackageHelper
-                    )
-                    {
-                        CommandType = commandType,
-                        InstalledPackage = installedPackage,
-                        WorkingDirectory = new DirectoryPath(installedPackage.FullPath),
-                        EnvironmentVariables = environmentVariables,
-                    },
-                ]
-            )
+            .ExecuteSteps([
+                new InstallWindowsRocmPackageCommandStep(
+                    downloadService,
+                    pyInstallationManager,
+                    prerequisiteHelper,
+                    rocmPackageHelper
+                )
+                {
+                    CommandType = commandType,
+                    InstalledPackage = installedPackage,
+                    WorkingDirectory = new DirectoryPath(installedPackage.FullPath),
+                    EnvironmentVariables = environmentVariables,
+                },
+            ])
             .ConfigureAwait(false);
 
         return !runner.Failed;
@@ -1203,29 +1220,26 @@ public class ComfyUI(
         EventManager.Instance.OnPackageInstallProgressAdded(runner);
 
         await runner
-            .ExecuteSteps(
-                [
-                    new ActionPackageStep(
-                        async progress =>
-                        {
-                            await using var venvRunner = await SetupVenvPure(
-                                    installedPackage.FullPath,
-                                    pythonVersion: PyVersion.Parse(installedPackage.PythonVersion)
-                                )
-                                .ConfigureAwait(false);
+            .ExecuteSteps([
+                new ActionPackageStep(
+                    async progress =>
+                    {
+                        await using var venvRunner = await SetupVenvPure(
+                                installedPackage.FullPath,
+                                pythonVersion: PyVersion.Parse(installedPackage.PythonVersion)
+                            )
+                            .ConfigureAwait(false);
 
-                            var gpuInfo =
-                                SettingsManager.Settings.PreferredGpu
-                                ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia || x.IsAmd);
+                        var gpuInfo = SettingsManager.Settings.PreferredGpu
+                            ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia || x.IsAmd);
 
-                            await PipWheelService
-                                .InstallNunchakuAsync(venvRunner, gpuInfo, progress)
-                                .ConfigureAwait(false);
-                        },
-                        "Installing Nunchaku"
-                    ),
-                ]
-            )
+                        await PipWheelService
+                            .InstallNunchakuAsync(venvRunner, gpuInfo, progress)
+                            .ConfigureAwait(false);
+                    },
+                    "Installing Nunchaku"
+                ),
+            ])
             .ConfigureAwait(false);
     }
 
@@ -1245,8 +1259,9 @@ public class ComfyUI(
             var ffmpegDir = Path.GetDirectoryName(PrerequisiteHelper.FfmpegPath);
             if (!string.IsNullOrEmpty(ffmpegDir))
             {
-                var currentPath =
-                    env.GetValueOrDefault("PATH") ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+                var currentPath = env.GetValueOrDefault("PATH")
+                    ?? Environment.GetEnvironmentVariable("PATH")
+                    ?? "";
                 env = env.SetItem("PATH", Compat.GetEnvPathWithExtensions(ffmpegDir, currentPath));
             }
         }

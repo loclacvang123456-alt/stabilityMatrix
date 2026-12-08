@@ -11,6 +11,26 @@ public static class CivitaiUrlHelper
         return modelVersionId is > 0 ? $"{baseUrl}?modelVersionId={modelVersionId}" : baseUrl;
     }
 
+    /// <summary>
+    /// Returns a CivitAI CDN image url that delivers at most <paramref name="maxWidth"/> pixels wide.
+    /// The API returns <c>original=true</c> urls (full-resolution PNGs, often several MB) and those are
+    /// swapped for a <c>width=</c> transform; an existing wider <c>width=</c> transform is capped.
+    /// Urls from other hosts are returned unchanged.
+    /// </summary>
+    public static string CapImageWidth(string url, int maxWidth)
+    {
+        if (!url.Contains("image.civitai.com", StringComparison.OrdinalIgnoreCase))
+            return url;
+
+        url = url.Replace("original=true", $"width={maxWidth}", StringComparison.OrdinalIgnoreCase);
+
+        return System.Text.RegularExpressions.Regex.Replace(url, @"width=(\d+)", match =>
+            int.TryParse(match.Groups[1].Value, out var width) && width > maxWidth
+                ? $"width={maxWidth}"
+                : match.Value
+        );
+    }
+
     public static bool TryParseModelId(string? url, out int modelId)
     {
         modelId = 0;

@@ -189,8 +189,7 @@ public class ForgeClassic(
         CancellationToken cancellationToken = default
     )
     {
-        var requestedPythonVersion =
-            options.PythonOptions.PythonVersion
+        var requestedPythonVersion = options.PythonOptions.PythonVersion
             ?? (
                 PyVersion.TryParse(installedPackage.PythonVersion, out var parsedVersion)
                     ? parsedVersion
@@ -219,14 +218,25 @@ public class ForgeClassic(
             )
             .ConfigureAwait(false);
 
+        // Allow derived packages (e.g. Forge Neo on ROCm) to prepare the environment before the
+        // upstream launch.py install runs, such as pre-installing an alternative torch build.
+        await PrepareRocmInstallAsync(
+                venvRunner,
+                installedPackage,
+                options,
+                onConsoleOutput,
+                progress,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
         progress?.Report(new ProgressReport(-1f, "Running install script...", isIndeterminate: true));
 
         // Build args for their launch.py - use --uv for fast installs, --exit to quit after setup
         var launchArgs = new List<string> { "launch.py", "--uv", "--exit" };
 
         // For Ampere or newer GPUs, enable sage attention, flash attention, and nunchaku
-        var isAmpereOrNewer =
-            SettingsManager.Settings.PreferredGpu?.IsAmpereOrNewerGpu()
+        var isAmpereOrNewer = SettingsManager.Settings.PreferredGpu?.IsAmpereOrNewerGpu()
             ?? HardwareHelper.IterGpuInfo().Any(x => x.IsNvidia && x.IsAmpereOrNewerGpu());
 
         if (isAmpereOrNewer)
@@ -293,6 +303,23 @@ public class ForgeClassic(
         progress?.Report(new ProgressReport(1f, "Install complete", isIndeterminate: false));
     }
 
+    /// <summary>
+    /// Hook for derived packages to prepare the environment before the upstream Forge install script
+    /// runs. The default implementation does nothing. Used by Forge Neo to pre-install an alternative
+    /// ROCm torch build so the upstream launch.py does not install its default (CUDA) torch build.
+    /// </summary>
+    protected virtual Task PrepareRocmInstallAsync(
+        IPyVenvRunner venvRunner,
+        InstalledPackage installedPackage,
+        InstallPackageOptions options,
+        Action<ProcessOutput>? onConsoleOutput,
+        IProgress<ProgressReport>? progress,
+        CancellationToken cancellationToken
+    )
+    {
+        return Task.CompletedTask;
+    }
+
     private async Task<int> RunInstallScriptWithPromptHandling(
         IPyVenvRunner venvRunner,
         IReadOnlyCollection<string> launchArgs,
@@ -337,8 +364,7 @@ public class ForgeClassic(
         }
 
         venvRunner.RunDetached([.. launchArgs], HandleInstallOutput);
-        var process =
-            venvRunner.Process
+        var process = venvRunner.Process
             ?? throw new InvalidOperationException("Failed to start Forge Classic install process");
         await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
         return process.ExitCode;
@@ -421,34 +447,31 @@ public class ForgeClassic(
         EventManager.Instance.OnPackageInstallProgressAdded(runner);
 
         await runner
-            .ExecuteSteps(
-                [
-                    new ActionPackageStep(
-                        async progress =>
-                        {
-                            await using var venvRunner = await SetupVenvPure(
-                                    installedPackage.FullPath,
-                                    pythonVersion: PyVersion.Parse(installedPackage.PythonVersion)
-                                )
-                                .ConfigureAwait(false);
+            .ExecuteSteps([
+                new ActionPackageStep(
+                    async progress =>
+                    {
+                        await using var venvRunner = await SetupVenvPure(
+                                installedPackage.FullPath,
+                                pythonVersion: PyVersion.Parse(installedPackage.PythonVersion)
+                            )
+                            .ConfigureAwait(false);
 
-                            var gpuInfo =
-                                SettingsManager.Settings.PreferredGpu
-                                ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia);
+                        var gpuInfo = SettingsManager.Settings.PreferredGpu
+                            ?? HardwareHelper.IterGpuInfo().FirstOrDefault(x => x.IsNvidia);
 
-                            var tritonVersion = Compat.IsWindows ? "3.5.1.post22" : "3.5.1";
+                        var tritonVersion = Compat.IsWindows ? "3.5.1.post22" : "3.5.1";
 
-                            await PipWheelService
-                                .InstallTritonAsync(venvRunner, progress, tritonVersion)
-                                .ConfigureAwait(false);
-                            await PipWheelService
-                                .InstallSageAttentionAsync(venvRunner, gpuInfo, progress, "2.2.0")
-                                .ConfigureAwait(false);
-                        },
-                        "Installing Triton and SageAttention"
-                    ),
-                ]
-            )
+                        await PipWheelService
+                            .InstallTritonAsync(venvRunner, progress, tritonVersion)
+                            .ConfigureAwait(false);
+                        await PipWheelService
+                            .InstallSageAttentionAsync(venvRunner, gpuInfo, progress, "2.2.0")
+                            .ConfigureAwait(false);
+                    },
+                    "Installing Triton and SageAttention"
+                ),
+            ])
             .ConfigureAwait(false);
 
         if (runner.Failed)

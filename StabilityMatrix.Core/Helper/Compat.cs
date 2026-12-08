@@ -50,6 +50,11 @@ public static class Compat
     public static DirectoryPath AppDataHome { get; private set; }
 
     /// <summary>
+    /// Log files directory (AppDataHome/Logs)
+    /// </summary>
+    public static DirectoryPath LogsDir => AppDataHome.JoinDir("Logs");
+
+    /// <summary>
     /// Set AppDataHome to a custom path. Used for testing.
     /// </summary>
     public static void SetAppDataHome(string path)
@@ -132,8 +137,8 @@ public static class Compat
 
             // For AppImage builds, the path is in `$APPIMAGE`
             var appPath = Environment.GetEnvironmentVariable("APPIMAGE") ?? AppContext.BaseDirectory;
-            AppCurrentDir =
-                Path.GetDirectoryName(appPath) ?? throw new Exception("Could not find application directory");
+            AppCurrentDir = Path.GetDirectoryName(appPath)
+                ?? throw new Exception("Could not find application directory");
             ExeExtension = "";
             DllExtension = ".so";
         }

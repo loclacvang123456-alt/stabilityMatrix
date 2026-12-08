@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
@@ -29,11 +29,13 @@ using StabilityMatrix.Core.Api;
 using StabilityMatrix.Core.Attributes;
 using StabilityMatrix.Core.Extensions;
 using StabilityMatrix.Core.Helper;
+using StabilityMatrix.Core.Helper.Factory;
 using StabilityMatrix.Core.Models;
 using StabilityMatrix.Core.Models.Api;
 using StabilityMatrix.Core.Models.Api.CivitTRPC;
 using StabilityMatrix.Core.Models.Database;
 using StabilityMatrix.Core.Models.FileInterfaces;
+using StabilityMatrix.Core.Models.PackageModification;
 using StabilityMatrix.Core.Models.Settings;
 using StabilityMatrix.Core.Services;
 
@@ -51,15 +53,33 @@ public partial class CivitDetailsPageViewModel(
     INavigationService<MainWindowViewModel> navigationService,
     IModelIndexService modelIndexService,
     IServiceManager<ViewModelBase> vmFactory,
-    IModelImportService modelImportService
+    IModelImportService modelImportService,
+    IDownloadService downloadService,
+    IPackageFactory packageFactory,
+    IWorkflowLibraryIndex workflowLibraryIndex
 ) : DisposableViewModelBase
 {
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowInferenceDefaultsSection), nameof(CivitUrl))]
+    [NotifyPropertyChangedFor(
+        nameof(ShowInferenceDefaultsSection),
+        nameof(CivitUrl),
+        nameof(IsWorkflowModel)
+    )]
     public required partial CivitModel CivitModel { get; set; }
+
+    /// <summary>
+    /// Workflow models import into the workflow library rather than the models directory,
+    /// and hide model-only surfaces such as bulk download.
+    /// </summary>
+    public bool IsWorkflowModel => CivitModel.Type is CivitModelType.Workflows;
 
     [ObservableProperty]
     public required partial List<int> ModelIdList { get; set; }
+
+    /// <summary>
+    /// Base models from the originating search. Empty for unfiltered or direct model navigation.
+    /// </summary>
+    public IReadOnlyList<string> BaseModelFilter { get; set; } = [];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanGoNext), nameof(CanGoPrevious))]
@@ -78,6 +98,7 @@ public partial class CivitDetailsPageViewModel(
         "seed",
         "prompt",
         "negative_prompt",
+        "lora_name",
         "model_hash",
         "sampler",
         "cfgscale",
@@ -314,7 +335,11 @@ public partial class CivitDetailsPageViewModel(
             modelVersionCache
                 .Connect()
                 .DeferUntilLoaded()
-                .Transform(modelVersion => new ModelVersionViewModel(modelIndexService, modelVersion))
+                .Transform(modelVersion => new ModelVersionViewModel(
+                    modelIndexService,
+                    modelVersion,
+                    CivitModel.Type
+                ))
                 .DisposeMany()
                 .Filter(earlyAccessPredicate)
                 .SortAndBind(
@@ -370,15 +395,26 @@ public partial class CivitDetailsPageViewModel(
             civitFileCache
                 .Connect()
                 .Filter(includeTrainingDataPredicate)
-                .Transform(file => new CivitFileViewModel(
-                    modelIndexService,
-                    settingsManager,
-                    file,
-                    vmFactory,
-                    DownloadModelAsync
-                )
+                .Transform(file =>
                 {
-                    InstallLocations = new ObservableCollection<string>(LoadInstallLocations(file)),
+                    var fileVm = new CivitFileViewModel(
+                        modelIndexService,
+                        settingsManager,
+                        file,
+                        vmFactory,
+                        DownloadModelAsync,
+                        deleteActionOverride: IsWorkflowModel ? DeleteWorkflowFilesAsync : null
+                    )
+                    {
+                        InstallLocations = new ObservableCollection<string>(LoadInstallLocations(file)),
+                    };
+
+                    if (IsWorkflowModel)
+                    {
+                        RefreshWorkflowFileInstallStateAsync(fileVm).SafeFireAndForget();
+                    }
+
+                    return fileVm;
                 })
                 .Bind(CivitFiles)
                 .ObserveOn(SynchronizationContext.Current!)
@@ -390,6 +426,11 @@ public partial class CivitDetailsPageViewModel(
 
         SelectedVersion = ModelVersions.FirstOrDefault();
         Description = $"""<html><body class="markdown-body">{CivitModel.Description}</body></html>""";
+
+        if (IsWorkflowModel)
+        {
+            RefreshWorkflowVersionInstallStatesAsync().SafeFireAndForget();
+        }
     }
 
     [RelayCommand]
@@ -397,6 +438,12 @@ public partial class CivitDetailsPageViewModel(
 
     public async Task DownloadModelAsync(CivitFileViewModel viewModel, string? locationKey = null)
     {
+        if (IsWorkflowModel)
+        {
+            await DownloadWorkflowAsync(viewModel);
+            return;
+        }
+
         DirectoryPath? finalDestinationDir = null;
         var effectiveLocationKeyForPreference = string.Empty;
 
@@ -449,13 +496,12 @@ public partial class CivitDetailsPageViewModel(
                         CivitModel.BaseModelType,
                         viewModel.CivitFile.Name
                     );
-                    effectiveLocationKeyForPreference =
-                        viewModel.InstallLocations.FirstOrDefault(loc =>
-                            loc != "Custom..."
-                            && finalDestinationDir
-                                .ToString()
-                                .Contains(loc.Replace("Models\\", "").Replace("Models/", ""))
-                        ) ?? viewModel.InstallLocations.First();
+                    effectiveLocationKeyForPreference = viewModel.InstallLocations.FirstOrDefault(loc =>
+                        loc != "Custom..."
+                        && finalDestinationDir
+                            .ToString()
+                            .Contains(loc.Replace("Models\\", "").Replace("Models/", ""))
+                    ) ?? viewModel.InstallLocations.First();
                 }
 
                 break;
@@ -518,7 +564,7 @@ public partial class CivitDetailsPageViewModel(
             viewModel.CivitFile
         );
 
-        await modelImportService.DoImport(
+        var downloadStarted = await modelImportService.DoImport(
             CivitModel,
             finalDestinationDir,
             SelectedVersion?.ModelVersion,
@@ -532,14 +578,17 @@ public partial class CivitDetailsPageViewModel(
                 )
         );
 
-        notificationService.Show(
-            Resources.Label_DownloadStarted,
-            string.Format(
-                Resources.Label_DownloadWillBeSavedToLocation,
-                viewModel.CivitFile.Name,
-                finalDestinationDir.JoinFile(fileNameOverride).Directory
-            )
-        );
+        if (downloadStarted)
+        {
+            notificationService.Show(
+                Resources.Label_DownloadStarted,
+                string.Format(
+                    Resources.Label_DownloadWillBeSavedToLocation,
+                    viewModel.CivitFile.Name,
+                    finalDestinationDir.JoinFile(fileNameOverride).Directory
+                )
+            );
+        }
 
         if (CivitModel.Type != CivitModelType.Unknown)
         {
@@ -559,6 +608,153 @@ public partial class CivitDetailsPageViewModel(
         }
     }
 
+    /// <summary>
+    /// Imports a workflow file into the workflow library: downloads the archive, extracts the
+    /// contained workflow jsons, and embeds library metadata in each.
+    /// </summary>
+    private async Task DownloadWorkflowAsync(CivitFileViewModel viewModel)
+    {
+        if (SelectedVersion?.ModelVersion is not { } modelVersion)
+        {
+            notificationService.Show(
+                new Notification(
+                    "No version selected",
+                    "Select a version to import this workflow from",
+                    NotificationType.Warning
+                )
+            );
+            return;
+        }
+
+        var runner = new PackageModificationRunner
+        {
+            ShowDialogOnStart = true,
+            ModificationCompleteTitle = Resources.Label_WorkflowImported,
+            ModificationCompleteMessage = Resources.Label_FinishedImportingWorkflow,
+        };
+        EventManager.Instance.OnPackageInstallProgressAdded(runner);
+
+        var downloadStep = new DownloadCivitWorkflowStep(
+            CivitModel,
+            modelVersion,
+            viewModel.CivitFile,
+            downloadService,
+            settingsManager
+        );
+
+        await runner.ExecuteSteps([downloadStep]);
+
+        if (runner.Failed)
+            return;
+
+        notificationService.Show(
+            Resources.Label_WorkflowImported,
+            Resources.Label_WorkflowImportComplete,
+            NotificationType.Success
+        );
+
+        EventManager.Instance.OnWorkflowInstalled();
+
+        await RefreshWorkflowVersionInstallStatesAsync();
+        foreach (var fileVm in CivitFiles)
+        {
+            RefreshWorkflowFileInstallStateAsync(fileVm).SafeFireAndForget();
+        }
+
+        // Offer custom node installs when the imported workflows need any the user can act on
+        if (await WorkflowNodesDialogViewModel.HasRequiredPacksAsync(downloadStep.ImportedFiles))
+        {
+            await WorkflowNodesDialogViewModel.ShowDialogAsync(
+                settingsManager,
+                packageFactory,
+                downloadStep.ImportedFiles,
+                onlyWhenActionable: true
+            );
+        }
+    }
+
+    /// <summary>
+    /// Sets a file row's installed state from the workflow library
+    /// (workflow imports never enter the hash-based model index).
+    /// </summary>
+    private async Task RefreshWorkflowFileInstallStateAsync(CivitFileViewModel fileVm)
+    {
+        if (SelectedVersion?.ModelVersion.Id is not { } versionId)
+            return;
+
+        var files = await workflowLibraryIndex.GetInstalledFilesAsync(CivitModel.Id, versionId);
+
+        Dispatcher.UIThread.Post(() => fileVm.IsInstalled = files.Count > 0);
+    }
+
+    /// <summary>
+    /// Sets the version pills' installed state from the workflow library.
+    /// </summary>
+    private async Task RefreshWorkflowVersionInstallStatesAsync()
+    {
+        var installed = await workflowLibraryIndex.GetInstalledCivitVersionsAsync();
+        var installedVersions = installed.GetValueOrDefault(CivitModel.Id);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            foreach (var versionVm in ModelVersions)
+            {
+                versionVm.IsInstalled = installedVersions?.Contains(versionVm.ModelVersion.Id) == true;
+            }
+        });
+    }
+
+    /// <summary>
+    /// Deletes the library files imported from the selected version of this workflow model,
+    /// along with their preview sidecars, after confirmation.
+    /// </summary>
+    private async Task DeleteWorkflowFilesAsync(CivitFileViewModel fileVm)
+    {
+        var files = await workflowLibraryIndex.GetInstalledFilesAsync(
+            CivitModel.Id,
+            SelectedVersion?.ModelVersion.Id
+        );
+
+        var paths = new List<string>();
+        foreach (var file in files.Where(File.Exists))
+        {
+            paths.Add(file);
+
+            if (Path.GetDirectoryName(file) is { } directory)
+            {
+                paths.AddRange(
+                    Directory.EnumerateFiles(directory, $"{Path.GetFileNameWithoutExtension(file)}.preview.*")
+                );
+            }
+        }
+
+        if (paths.Count == 0)
+            return;
+
+        var confirmDeleteVm = vmFactory.Get<ConfirmDeleteDialogViewModel>();
+        confirmDeleteVm.PathsToDelete = paths;
+
+        if (await confirmDeleteVm.GetDialog().ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        try
+        {
+            await confirmDeleteVm.ExecuteCurrentDeleteOperationAsync(failFast: true);
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Failed to delete workflow files for {ModelName}", CivitModel.Name);
+            return;
+        }
+
+        fileVm.IsInstalled = false;
+
+        // Invalidates the library index and reloads the workflows page
+        EventManager.Instance.OnWorkflowInstalled();
+
+        await RefreshWorkflowVersionInstallStatesAsync();
+    }
+
     [RelayCommand]
     private async Task ShowBulkDownloadDialogAsync()
     {
@@ -568,6 +764,8 @@ public partial class CivitDetailsPageViewModel(
 
         if (result != ContentDialogResult.Primary)
             return;
+
+        var startedCount = 0;
 
         foreach (var file in dialogVm.FilesToDownload)
         {
@@ -591,7 +789,7 @@ public partial class CivitDetailsPageViewModel(
                 file.FileViewModel.CivitFile
             );
 
-            await modelImportService.DoImport(
+            var downloadStarted = await modelImportService.DoImport(
                 CivitModel,
                 destinationDir,
                 file.ModelVersion,
@@ -601,15 +799,25 @@ public partial class CivitDetailsPageViewModel(
                     TryMoveDownloadedCheckpointToDiffusionModelsIfNeededAsync(
                         file.FileViewModel.CivitFile,
                         destinationDir
-                    )
+                    ),
+                // Skip duplicates silently rather than prompting once per file
+                duplicateHandling: DuplicateDownloadHandling.Skip
             );
+
+            if (downloadStarted)
+            {
+                startedCount++;
+            }
         }
 
-        notificationService.Show(
-            Resources.Label_BulkDownloadStarted,
-            string.Format(Resources.Label_BulkDownloadStartedMessage, dialogVm.FilesToDownload.Count),
-            NotificationType.Success
-        );
+        if (startedCount > 0)
+        {
+            notificationService.Show(
+                Resources.Label_BulkDownloadStarted,
+                string.Format(Resources.Label_BulkDownloadStartedMessage, startedCount),
+                NotificationType.Success
+            );
+        }
     }
 
     [RelayCommand]
@@ -712,7 +920,7 @@ public partial class CivitDetailsPageViewModel(
 
         foreach (var file in modelVersion.Files)
         {
-            // Match install detection: hash-based only, so Unknown-typed files are also deleted
+            // Include every indexed file in the confirmation, including supporting components.
             if (file is not { Hashes.BLAKE3: not null })
                 continue;
 
@@ -857,6 +1065,10 @@ public partial class CivitDetailsPageViewModel(
 
     private bool ShouldIncludeCivitFile(CivitFile file)
     {
+        // Workflow models publish their payload as archive/workflow files, not model weights
+        if (IsWorkflowModel)
+            return true;
+
         if (ShowTrainingData)
             return true;
 
@@ -912,6 +1124,12 @@ public partial class CivitDetailsPageViewModel(
 
         var version = versionVm.ModelVersion;
 
+        if (
+            BaseModelFilter.Count > 0
+            && !BaseModelFilter.Contains(version.BaseModel, StringComparer.OrdinalIgnoreCase)
+        )
+            return false;
+
         if (HideInstalledModels && versionVm.IsInstalled)
             return false;
 
@@ -922,6 +1140,11 @@ public partial class CivitDetailsPageViewModel(
     {
         if (Design.IsDesignMode)
             return ["Models/StableDiffusion", "Custom..."];
+
+        if (IsWorkflowModel)
+        {
+            return [Path.GetFileName(settingsManager.WorkflowDirectory)];
+        }
 
         var installLocations = new List<string>();
 
