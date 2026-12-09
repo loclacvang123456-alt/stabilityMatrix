@@ -152,7 +152,7 @@ public partial class PromptCardViewModel
     private string grandchildPreset3 = "";
 
     [ObservableProperty]
-    private bool isGrandchildPresetsExpanded;
+    private bool isPromptQueueSectionExpanded;
 
     /// <summary>
     /// Upper panel (positive) share of vertical space vs negative panel; used when saving/restoring splitter.
@@ -945,7 +945,7 @@ public partial class PromptCardViewModel
                     GrandchildPreset2 ?? "",
                     GrandchildPreset3 ?? "",
                 ],
-                IsGrandchildPresetsExpanded = IsGrandchildPresetsExpanded,
+                IsPromptQueueSectionExpanded = IsPromptQueueSectionExpanded,
                 NegativePrompt = NegativePromptDocument.Text,
                 IsLineQueueModeEnabled = IsLineQueueModeEnabled,
                 IsNegativePromptExpanded = IsNegativePromptExpanded,
@@ -982,7 +982,7 @@ public partial class PromptCardViewModel
         }
 
         LoadGrandchildPresets(model.GrandchildPresets);
-        IsGrandchildPresetsExpanded = model.IsGrandchildPresetsExpanded ?? false;
+        IsPromptQueueSectionExpanded = model.IsPromptQueueSectionExpanded ?? false;
 
         PromptDocument.Text = baseText;
         NegativePromptDocument.Text = model.NegativePrompt ?? "";

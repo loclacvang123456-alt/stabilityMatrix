@@ -45,7 +45,7 @@
 
                     <Grid Name="PART_RootGrid" RowDefinitions="*,16,*,16,Auto">
                         <!--  Prompt  -->
-                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,*">
+                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*,Auto">
                             <StackPanel
                                 Grid.Row="0"
                                 Grid.Column="0"
@@ -465,8 +465,8 @@
                                 Grid.Column="0"
                                 Grid.ColumnSpan="2"
                                 Margin="4,4,4,8"
-                                Header="Preset prompt cháu"
-                                IsExpanded="{Binding IsGrandchildPresetsExpanded}">
+                                Header="Prompt con và preset"
+                                IsExpanded="{Binding IsPromptQueueSectionExpanded}">
                                 <StackPanel
                                     Margin="0,6,0,0"
                                     Orientation="Vertical"
@@ -474,7 +474,7 @@
                                     <TextBlock
                                         FontSize="12"
                                         Foreground="#AAAAAA"
-                                        Text="Nối thêm sau prompt con khi hàng đợi bật; mỗi dòng con chọn 1 preset"
+                                        Text="Bật hàng đợi để chạy từng ô prompt con; preset bên dưới được nối sau prompt con đã chọn."
                                         TextWrapping="Wrap" />
                                     <Grid ColumnDefinitions="Auto,*">
                                         <TextBlock
@@ -525,88 +525,82 @@
                                             Text="{Binding GrandchildPreset3}"
                                             TextWrapping="Wrap" />
                                     </Grid>
+                                    <Grid
+                                        Margin="4,8,4,4"
+                                        ColumnDefinitions="*,Auto">
+                                        <TextBlock
+                                            Grid.Column="0"
+                                            VerticalAlignment="Center"
+                                            FontSize="12"
+                                            Foreground="#AAAAAA"
+                                            Text="Prompt con (mỗi ô = một lần khi bật hàng đợi)"
+                                            TextWrapping="Wrap" />
+                                        <Button
+                                            Grid.Column="1"
+                                            MinWidth="36"
+                                            Padding="8,4"
+                                            VerticalAlignment="Center"
+                                            Command="{Binding AddExtraPromptRowCommand}"
+                                            Content="+"
+                                            FontSize="18"
+                                            ToolTip.Tip="Thêm một prompt con" />
+                                    </Grid>
+
+                                    <ScrollViewer
+                                        MaxHeight="320"
+                                        HorizontalScrollBarVisibility="Disabled"
+                                        VerticalScrollBarVisibility="Auto">
+                                        <ItemsControl ItemsSource="{Binding ExtraPromptRows}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vmInference:ExtraPromptRowViewModel">
+                                                    <Grid
+                                                        Margin="0,0,0,10"
+                                                        ColumnDefinitions="*, Auto"
+                                                        RowDefinitions="Auto,*">
+                                                        <ComboBox
+                                                            Grid.Row="0"
+                                                            Grid.Column="0"
+                                                            Grid.ColumnSpan="2"
+                                                            MinWidth="200"
+                                                            MaxDropDownHeight="200"
+                                                            SelectedIndex="{Binding GrandchildPresetIndex, Mode=TwoWay}">
+                                                            <ComboBox.Items>
+                                                                <ComboBoxItem Content="Nối preset cháu 1" />
+                                                                <ComboBoxItem Content="Nối preset cháu 2" />
+                                                                <ComboBoxItem Content="Nối preset cháu 3" />
+                                                            </ComboBox.Items>
+                                                        </ComboBox>
+                                                        <Border
+                                                            Grid.Row="1"
+                                                            Grid.Column="0"
+                                                            Margin="0,6,8,0"
+                                                            Classes="theme-dark"
+                                                            CornerRadius="4">
+                                                            <TextBox
+                                                                MinHeight="56"
+                                                                AcceptsReturn="True"
+                                                                FontFamily="Cascadia Code,Consolas,Menlo,Monospace,DejaVu Sans Mono,monospace"
+                                                                Text="{Binding Text}"
+                                                                TextWrapping="Wrap" />
+                                                        </Border>
+                                                        <Button
+                                                            Grid.Row="1"
+                                                            Grid.Column="1"
+                                                            MinWidth="32"
+                                                            Margin="0,6,0,0"
+                                                            VerticalAlignment="Top"
+                                                            Command="{Binding RemoveRowCommand}"
+                                                            Content="−"
+                                                            FontSize="16"
+                                                            ToolTip.Tip="Xóa prompt con" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
                                 </StackPanel>
                             </Expander>
 
-                            <Grid
-                                Grid.Row="5"
-                                Grid.Column="0"
-                                Grid.ColumnSpan="2"
-                                Margin="4,8,4,4"
-                                ColumnDefinitions="*,Auto">
-                                <TextBlock
-                                    Grid.Column="0"
-                                    VerticalAlignment="Center"
-                                    FontSize="12"
-                                    Foreground="#AAAAAA"
-                                    Text="Prompt con (mỗi ô = một lần khi bật hàng đợi)"
-                                    TextWrapping="Wrap" />
-                                <Button
-                                    Grid.Column="1"
-                                    MinWidth="36"
-                                    Padding="8,4"
-                                    VerticalAlignment="Center"
-                                    Command="{Binding AddExtraPromptRowCommand}"
-                                    Content="+"
-                                    FontSize="18"
-                                    ToolTip.Tip="Thêm một prompt con" />
-                            </Grid>
-
-                            <ScrollViewer
-                                Grid.Row="6"
-                                Grid.Column="0"
-                                Grid.ColumnSpan="2"
-                                MaxHeight="320"
-                                HorizontalScrollBarVisibility="Disabled"
-                                VerticalScrollBarVisibility="Auto">
-                                <ItemsControl ItemsSource="{Binding ExtraPromptRows}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vmInference:ExtraPromptRowViewModel">
-                                            <Grid
-                                                Margin="0,0,0,10"
-                                                ColumnDefinitions="*, Auto"
-                                                RowDefinitions="Auto,*">
-                                                <ComboBox
-                                                    Grid.Row="0"
-                                                    Grid.Column="0"
-                                                    Grid.ColumnSpan="2"
-                                                    MinWidth="200"
-                                                    MaxDropDownHeight="200"
-                                                    SelectedIndex="{Binding GrandchildPresetIndex, Mode=TwoWay}">
-                                                    <ComboBox.Items>
-                                                        <ComboBoxItem Content="Nối preset cháu 1" />
-                                                        <ComboBoxItem Content="Nối preset cháu 2" />
-                                                        <ComboBoxItem Content="Nối preset cháu 3" />
-                                                    </ComboBox.Items>
-                                                </ComboBox>
-                                                <Border
-                                                    Grid.Row="1"
-                                                    Grid.Column="0"
-                                                    Margin="0,6,8,0"
-                                                    Classes="theme-dark"
-                                                    CornerRadius="4">
-                                                    <TextBox
-                                                        MinHeight="56"
-                                                        AcceptsReturn="True"
-                                                        FontFamily="Cascadia Code,Consolas,Menlo,Monospace,DejaVu Sans Mono,monospace"
-                                                        Text="{Binding Text}"
-                                                        TextWrapping="Wrap" />
-                                                </Border>
-                                                <Button
-                                                    Grid.Row="1"
-                                                    Grid.Column="1"
-                                                    MinWidth="32"
-                                                    Margin="0,6,0,0"
-                                                    VerticalAlignment="Top"
-                                                    Command="{Binding RemoveRowCommand}"
-                                                    Content="−"
-                                                    FontSize="16"
-                                                    ToolTip.Tip="Xóa prompt con" />
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </ScrollViewer>
                         </Grid>
 
                         <GridSplitter
