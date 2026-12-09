@@ -20,6 +20,9 @@ public class PromptCardModel
     /// <summary>Up to three preset strings appended after each prompt-con when queue mode is on.</summary>
     public List<string>? GrandchildPresets { get; init; }
 
+    /// <summary>Whether the grandchild preset editor is expanded in the prompt card.</summary>
+    public bool? IsGrandchildPresetsExpanded { get; init; }
+
     public string? NegativePrompt { get; init; }
 
     /// <summary>

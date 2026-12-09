@@ -460,22 +460,22 @@
 
                             </Border>
 
-                            <Grid
+                            <Expander
                                 Grid.Row="4"
                                 Grid.Column="0"
                                 Grid.ColumnSpan="2"
                                 Margin="4,4,4,8"
-                                RowDefinitions="Auto,Auto">
-                                <TextBlock
-                                    FontSize="12"
-                                    Foreground="#AAAAAA"
-                                    Text="Preset prompt cháu (nối thêm sau prompt con khi hàng đợi bật; mỗi dòng con chọn 1 preset)"
-                                    TextWrapping="Wrap" />
+                                Header="Preset prompt cháu"
+                                IsExpanded="{Binding IsGrandchildPresetsExpanded}">
                                 <StackPanel
-                                    Grid.Row="1"
                                     Margin="0,6,0,0"
                                     Orientation="Vertical"
                                     Spacing="8">
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="#AAAAAA"
+                                        Text="Nối thêm sau prompt con khi hàng đợi bật; mỗi dòng con chọn 1 preset"
+                                        TextWrapping="Wrap" />
                                     <Grid ColumnDefinitions="Auto,*">
                                         <TextBlock
                                             Grid.Column="0"
@@ -526,7 +526,7 @@
                                             TextWrapping="Wrap" />
                                     </Grid>
                                 </StackPanel>
-                            </Grid>
+                            </Expander>
 
                             <Grid
                                 Grid.Row="5"
